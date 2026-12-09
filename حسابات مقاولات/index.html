@@ -506,7 +506,7 @@
                     </div>
 
                     <div class="bg-amber-50/70 rounded-2xl p-4 border border-amber-200 shadow-sm">
-                        <h4 class="text-xs font-extrabold text-amber-950 mb-1.5"><i class="fa-solid fa-triangle-exclamation text-amber-600 ml-1"></i>تنبيهات المراجعة الذكية</h4>
+                        <h4 class="text-xs font-extrabold text-amber-950 mb-1.5"><i class="fa-solid fa-triangle-exclamation text-amber-600 ml-1"></i>تنبيهات قبل الترحيل</h4>
                         <ul id="custody-alerts-list" class="text-xs text-amber-900 space-y-1"></ul>
                     </div>
                 </div>
@@ -2378,8 +2378,20 @@
                 .replace(/موصلات|مواصلت|مواصالت|انتقلات/gi, 'انتقالات')
                 .replace(/غداء|غذا/gi, 'غذاء')
                 .replace(/سهره/gi, 'سهرة')
+                .replace(/كارتة/gi, 'كارته')
                 .replace(/\s+/g, ' ')
                 .trim();
+        }
+
+        function isVehiclePlateText(txt) {
+            const raw = String(txt || '').trim();
+            const n = normalizeArabicText(raw);
+            if (!n) return false;
+            if (n.includes('سيار') || n.includes('لوح') || n.includes('عربي')) return true;
+            // صيغة لوحات السيارات المصرية مثل: "ب ي/1979" أو "ا ب ج 1234" أو "1979 ب ي"
+            if (/^[\u0600-\u06FF](?:\s*[\u0600-\u06FF]){1,3}\s*[\/\-]?\s*\d{2,5}$/.test(n)) return true;
+            if (/^\d{2,5}\s*[\/\-]?\s*[\u0600-\u06FF](?:\s*[\u0600-\u06FF]){1,3}$/.test(n)) return true;
+            return false;
         }
 
         function normalizeCustodyCategory(rawText) {
@@ -2387,14 +2399,23 @@
             const n = normalizeArabicText(fixed);
             if (n.includes('براد')) return 'براد';
             if (n.includes('سكن') || n.includes('ايجار شق') || n.includes('اقامه')) return 'سكن';
-            if (n.includes('غذاء') || n.includes('مياه') || n.includes('وجب') || n.includes('ضياف') || n.includes('فطار') || n.includes('سحور')) {
-                if (n.includes('وجب')) return fixed.replace(/\d+\s*جنيه.*/g, '').trim() || 'وجبات';
+            if (n.includes('سهر') && n.includes('وجب')) return 'وجبة سهر';
+            if (n.includes('وجب')) {
+                const dayMatch = fixed.match(/وجب[ةه]?\s*(\d+)\s*يوم/i);
+                if (dayMatch) return `وجبة ${dayMatch[1]} يوم`;
+                if (n.includes('وجبات') && n.includes('ايام')) {
+                    const daysMatch = fixed.match(/وجبات\s*(\d+)\s*(?:أيام|ايام)/i);
+                    if (daysMatch) return `وجبات ${daysMatch[1]} أيام`;
+                }
+                return 'وجبة';
+            }
+            if (n.includes('غذاء') || n.includes('مياه') || n.includes('ضياف') || n.includes('فطار') || n.includes('سحور')) {
                 return 'ضيافة (غذاء ومياه)';
             }
             if (n.includes('انتقالات') || n.includes('مواصلات')) return 'انتقالات (موصلات)';
             if (n.includes('بنزين')) return 'بنزين';
             if (n.includes('سولار')) return 'سولار';
-            if (n.includes('كارته') || n.includes('كارتة')) return 'كارته';
+            if (n.includes('كارته')) return 'كارته';
             if (n.includes('لحام')) return 'لحام';
             if (n.includes('ونش')) return 'ونش';
             if (n.includes('مخالف')) return 'مخالفة أطوال';
@@ -2413,15 +2434,29 @@
             for (const cell of row) {
                 if (cell === null || cell === undefined) continue;
                 const s = String(cell).trim();
-                const dm = s.match(/\b(\d{1,2})[\/\-](\d{1,2})(?:[\/\-]\d{2,4})?\b/);
-                if (dm) return `${parseInt(dm[1], 10)}/${parseInt(dm[2], 10)}`;
+                const dm = s.match(/\b(\d{1,2})[\/\-](\d{1,2})(?:[\/\-](\d{2,4}))?\b/);
+                if (dm) {
+                    return {
+                        short: `${parseInt(dm[1], 10)}/${parseInt(dm[2], 10)}`,
+                        day: parseInt(dm[1], 10),
+                        month: parseInt(dm[2], 10),
+                        year: dm[3] ? parseInt(dm[3].length === 2 ? `20${dm[3]}` : dm[3], 10) : null
+                    };
+                }
                 // دعم أرقام تواريخ إكسيل التسلسلية
-                if (typeof cell === 'number' && cell > 44000 && cell < 50000) {
+                if (typeof cell === 'number' && cell > 43831 && cell < 49309) {
                     const dt = new Date(Math.round((cell - 25569) * 86400 * 1000));
-                    if (!isNaN(dt.getTime())) return `${dt.getUTCDate()}/${dt.getUTCMonth() + 1}`;
+                    if (!isNaN(dt.getTime())) {
+                        return {
+                            short: `${dt.getUTCDate()}/${dt.getUTCMonth() + 1}`,
+                            day: dt.getUTCDate(),
+                            month: dt.getUTCMonth() + 1,
+                            year: dt.getUTCFullYear()
+                        };
+                    }
                 }
             }
-            return '';
+            return null;
         }
 
         function extractEmbeddedCountAndDetails(desc, category, amount, dateStr) {
@@ -2431,14 +2466,22 @@
                 .replace(/\s+/g, ' ')
                 .trim();
 
-            // تقسيم البيان إذا كان مدمجاً بـ "+" أو "-" أو "و" مثل: "2 براد + 1 مساعد براد"
+            // تقسيم البيان إذا كان مدمجاً بـ "+" أو "،" مثل: "2 براد + 1 مساعد براد" أو "وجبه+سهر"
             const parts = cleanDesc.split(/\s*\+\s*|\s*،\s*/).map(p => p.trim()).filter(Boolean);
             const subItems = [];
 
             parts.forEach(part => {
-                // استخراج العدد من بداية أو وسط النص (مثل: "2 براد"، "براد عدد 2"، "سهرة 2 براد"، "سهرة يوم براد خارجي")
                 let count = 1;
                 let label = part;
+
+                // معالجة صيغ مثل "وجبه2يوم" أو "وجبات 3 أيام"
+                const inlineDays = part.match(/وجب(?:ة|ه|ات)\s*(\d+)\s*(?:يوم|أيام|ايام)/i);
+                if (inlineDays) {
+                    const d = parseInt(inlineDays[1], 10) || 1;
+                    label = d === 2 ? 'لمدة يومين' : `لمدة ${d} أيام`;
+                    subItems.push({ label, count: 1, isDuration: true });
+                    return;
+                }
 
                 const numMatch =
                     part.match(/(?:عدد|العدد|×|\*)\s*(\d+)/i) ||
@@ -2455,52 +2498,69 @@
                         .trim();
                 }
 
-                // توحيد مسمى النوع الفرعي (مثل: "سهرة يوم براد خارجي" -> "سهرة براد خارجي")
                 label = label
                     .replace(/\bيوم\b/gi, ' ')
                     .replace(/\s+/g, ' ')
                     .trim();
 
                 if (!label) label = category;
-                subItems.push({ label, count });
+                subItems.push({ label, count, isDuration: false });
             });
 
             const totalCount = subItems.reduce((s, x) => s + x.count, 0) || 1;
-            const detailPart = subItems.map(x => `${x.count} ${x.label}`).join(' - ');
+            const detailPart = subItems.map(x => x.isDuration ? x.label : `${x.count} ${x.label}`).join(' - ');
 
             return { count: totalCount, subItems, detailPart, amount, raw: cleanDesc };
         }
 
         function detectCustodyColumns(headerRow) {
-            const map = { project: -1, opCode: -1, category: -1, desc: -1, amount: -1, date: -1, qty: -1 };
+            const map = { project: -1, opCode: -1, category: -1, desc: -1, amount: -1, date: -1, qty: -1, car: -1, person: -1, dept: -1 };
             if (!Array.isArray(headerRow)) return map;
+
+            // جمع كل الأعمدة المسماة "العملية" لأن الشيت قد يحتوي على عمودين بهذا الاسم (أحدهما للكود 732 والآخر للتصنيف "مقاولات")
+            const operationCols = [];
 
             headerRow.forEach((cell, idx) => {
                 const h = normalizeArabicText(cell);
                 if (!h) return;
-                if (h.includes('تاريخ') || h.includes('يوم')) {
+
+                if (h.includes('سيار') || h.includes('لوح') || h.includes('عربي')) {
+                    if (map.car === -1) map.car = idx;
+                } else if (h.includes('تاريخ') || h.startsWith('التاري') || h.includes('يوم')) {
                     if (map.date === -1) map.date = idx;
-                } else if (h.includes('مشروع') || h.includes('موقع') || h.includes('جهة') || h.includes('جهه') || h.includes('اسم العمليه') || h.includes('اسم المشروع')) {
+                } else if (h.includes('مسءول') || h.includes('مسؤول') || h.includes('مهمه') || h.includes('مندوب')) {
+                    if (map.person === -1) map.person = idx;
+                } else if (h.includes('مكان الانتقال') || h.includes('مكان') || h.includes('مشروع') || h.includes('موقع') || h.includes('مأموري') || h.includes('ماموري') || h.includes('خط السير') || h.includes('اتجاه') || h.includes('جهة') || h.includes('جهه') || h.includes('اسم العمليه') || h.includes('اسم المشروع')) {
                     if (map.project === -1) map.project = idx;
                 } else if (h.includes('كود') || (h.includes('رقم') && (h.includes('عمليه') || h.includes('مشروع')))) {
                     if (map.opCode === -1) map.opCode = idx;
+                } else if (h === 'العمليه' || h === 'عمليه') {
+                    operationCols.push(idx);
+                } else if (h.includes('صنف') || h.includes('نوع') || h.includes('بند') || h.includes('حساب')) {
+                    if (map.category === -1) map.category = idx;
+                } else if (h.includes('سعر') || h.includes('مبلغ') || h.includes('قيمه') || h.includes('منصرف') || h.includes('اجمالي') || h.includes('صافي')) {
+                    if (map.amount === -1) map.amount = idx;
                 } else if (h.includes('عدد') || h.includes('كميه')) {
                     if (map.qty === -1) map.qty = idx;
-                } else if (h.includes('نوع') || h.includes('بند') || h.includes('حساب')) {
-                    if (map.category === -1) map.category = idx;
                 } else if (h.includes('بيان') || h.includes('تفاصيل') || h.includes('ملاحظ') || h.includes('مصروف')) {
                     if (map.desc === -1) map.desc = idx;
-                } else if (h.includes('مبلغ') || h.includes('قيمه') || h.includes('منصرف') || h.includes('اجمالي') || h.includes('صافي')) {
-                    if (map.amount === -1) map.amount = idx;
                 }
             });
+
+            // إذا وُجد عمودان باسم "العملية": الأول الأقرب لمكان الانتقال هو كود العملية (732 / إدارة التحصيل)، والآخر هو تصنيف القسم (مقاولات)
+            if (operationCols.length >= 2) {
+                map.opCode = operationCols[0];
+                map.dept = operationCols[operationCols.length - 1];
+            } else if (operationCols.length === 1 && map.opCode === -1) {
+                map.opCode = operationCols[0];
+            }
+
             return map;
         }
 
         function isExcelSerialDate(val, colIdx, colMap) {
             if (typeof val !== 'number') return false;
             if (colIdx === colMap.date) return true;
-            // أرقام التواريخ التسلسلية في Excel بين 2020 و 2035 تقع بين 43831 و 49309
             return Number.isInteger(val) && val >= 43831 && val <= 49309 && colIdx !== colMap.amount;
         }
 
@@ -2540,18 +2600,80 @@
                     }
                 }
 
-                // تحديد صف العناوين بدقة
+                // البحث في الجدول لاكتشاف صف العناوين بدقة (يدعم عهدة "مكان الانتقال / الصنف / السعر" وعهدة المواقع الأخرى)
                 let headerIdx = -1;
-                for (let i = 0; i < Math.min(rows.length, 8); i++) {
+                for (let i = 0; i < Math.min(rows.length, 10); i++) {
                     const rNorm = normalizeArabicText((rows[i] || []).join(' '));
-                    if (rNorm.includes('مبلغ') || rNorm.includes('بيان') || rNorm.includes('مشروع') || rNorm.includes('عمليه') || rNorm.includes('قيمه')) {
+                    if (
+                        rNorm.includes('مكان الانتقال') ||
+                        rNorm.includes('الصنف') ||
+                        rNorm.includes('السعر') ||
+                        rNorm.includes('مبلغ') ||
+                        rNorm.includes('بيان') ||
+                        rNorm.includes('مشروع') ||
+                        rNorm.includes('عمليه') ||
+                        rNorm.includes('قيمه') ||
+                        rNorm.includes('سيار')
+                    ) {
                         headerIdx = i;
                         break;
                     }
                 }
+
                 const colMap = headerIdx >= 0
                     ? detectCustodyColumns(rows[headerIdx])
-                    : { project: -1, opCode: -1, category: -1, desc: -1, amount: -1, date: -1, qty: -1 };
+                    : { project: -1, opCode: -1, category: -1, desc: -1, amount: -1, date: -1, qty: -1, car: -1, person: -1, dept: -1 };
+
+                // التحقق من عمود كود العملية في البيانات إذا كان هناك عمودان باسم "العملية" (لاختيار العمود الذي يحتوي على 732 / 719 / إدارة التحصيل وتجاهل عمود "مقاولات")
+                if (headerIdx >= 0 && Array.isArray(rows[headerIdx])) {
+                    const opCandidates = [];
+                    rows[headerIdx].forEach((c, idx) => {
+                        const h = normalizeArabicText(c);
+                        if (h === 'العمليه' || h === 'عمليه' || h.includes('كود')) opCandidates.push(idx);
+                    });
+                    if (opCandidates.length >= 2) {
+                        let bestOpCol = opCandidates[0];
+                        let bestScore = -1;
+                        opCandidates.forEach(cIdx => {
+                            let score = 0;
+                            for (let r = headerIdx + 1; r < Math.min(rows.length, headerIdx + 15); r++) {
+                                const val = normalizeArabicText((rows[r] || [])[cIdx]);
+                                if (!val) continue;
+                                if (/^\d{2,5}$/.test(val)) score += 5;
+                                else if (val !== 'مقاولات' && val !== 'تجاره') score += 2;
+                            }
+                            if (score > bestScore) {
+                                bestScore = score;
+                                bestOpCol = cIdx;
+                            }
+                        });
+                        colMap.opCode = bestOpCol;
+                        opCandidates.forEach(cIdx => {
+                            if (cIdx !== bestOpCol) colMap.dept = cIdx;
+                        });
+                    }
+                }
+
+                // استخراج فترة التصفية من ترويسة الشيت إن وُجدت (مثل: تصفيه عهده بدايه من يوم 2026/11/16 الي 2026/11/29)
+                let sheetFilterRange = null;
+                for (let i = 0; i < Math.max(1, headerIdx); i++) {
+                    const titleLine = String((rows[i] || []).join(' '));
+                    const rangeMatches = titleLine.match(/(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})/g);
+                    if (rangeMatches && rangeMatches.length >= 2) {
+                        const d1 = new Date(rangeMatches[0].replace(/\//g, '-'));
+                        const d2 = new Date(rangeMatches[1].replace(/\//g, '-'));
+                        if (!isNaN(d1.getTime()) && !isNaN(d2.getTime())) {
+                            sheetFilterRange = { start: d1, end: d2 };
+                            break;
+                        }
+                    }
+                }
+
+                // متغيرات التوريث التلقائي للخلايا المدمجة أو الفارغة أسفل البند الرئيسي لنفس التحرك
+                let lastActiveProject = '';
+                let lastActiveOpCode = '';
+                let lastActiveDateObj = null;
+                let lastActiveCar = '';
 
                 const items = [];
                 rows.forEach((r, idx) => {
@@ -2563,51 +2685,92 @@
                     // استبعاد صف "الاجمالى" أو "المجموع" نهائياً
                     if (/(?:^|\s)(?:ال)?اجمالي(?:\s|$)|(?:^|\s)(?:ال)?مجموع(?:\s|$)/.test(normRow)) return;
 
-                    // استخراج المبلغ المالي فقط (مع استبعاد أرقام التواريخ التسلسلية والكميات وأرقام العمليات)
+                    // استخراج التاريخ أو توريثه من الصف الرئيسي للرحلة
+                    const rowDateObj = extractDateFromRow(r);
+                    if (rowDateObj) {
+                        lastActiveDateObj = rowDateObj;
+                    }
+                    const effectiveDateObj = rowDateObj || lastActiveDateObj;
+                    const dateStr = effectiveDateObj ? effectiveDateObj.short : '';
+
+                    // تتبع رقم السيارة لتجاهله من اسم وكود العملية
+                    let currentCar = colMap.car !== -1 ? String(r[colMap.car] ?? '').trim() : '';
+                    if (!currentCar) {
+                        const foundCar = r.find(c => isVehiclePlateText(c));
+                        if (foundCar) currentCar = String(foundCar).trim();
+                    }
+                    if (currentCar) lastActiveCar = currentCar;
+
+                    // 1. قراءة كود/رقم العملية من عمود "العملية" المخصص له (يدعم الأكواد الرقمية مثل 732 والنصية مثل "إدارة التحصيل" أو "شخصي")
+                    let opCode = '';
+                    if (colMap.opCode !== -1 && r[colMap.opCode] !== undefined && r[colMap.opCode] !== null) {
+                        const candidateOp = String(r[colMap.opCode]).trim();
+                        if (candidateOp && !isVehiclePlateText(candidateOp) && normalizeArabicText(candidateOp) !== 'مقاولات') {
+                            opCode = candidateOp;
+                        }
+                    }
+                    if (!opCode && colMap.opCode === -1) {
+                        for (let cIdx = 0; cIdx < r.length; cIdx++) {
+                            if ([colMap.car, colMap.date, colMap.amount, colMap.qty, colMap.person, colMap.dept].includes(cIdx)) continue;
+                            const cellVal = r[cIdx];
+                            if (isExcelSerialDate(cellVal, cIdx, colMap)) continue;
+                            const s = String(cellVal ?? '').trim();
+                            if (!s || isVehiclePlateText(s)) continue;
+                            if (/^\d{3,4}$/.test(s)) {
+                                opCode = s;
+                                break;
+                            }
+                        }
+                    }
+
+                    // 2. قراءة السعر / المبلغ المالي فقط (مع استبعاد عمود السيارة وكود العملية والتواريخ والكميات)
                     let amount = 0;
                     if (colMap.amount !== -1 && r[colMap.amount] !== undefined && r[colMap.amount] !== null) {
                         amount = parseFloat(String(r[colMap.amount]).replace(/,/g, '')) || 0;
                     } else {
                         const candidateNums = [];
                         r.forEach((c, cIdx) => {
-                            if (cIdx === colMap.date || cIdx === colMap.opCode || cIdx === colMap.qty) return;
+                            if ([colMap.car, colMap.date, colMap.opCode, colMap.qty, colMap.person, colMap.dept].includes(cIdx)) return;
                             if (isExcelSerialDate(c, cIdx, colMap)) return;
-                            const num = parseFloat(String(c ?? '').replace(/,/g, ''));
+                            const s = String(c ?? '').trim();
+                            if (isVehiclePlateText(s)) return;
+                            if (opCode && s === opCode) return;
+                            const num = parseFloat(s.replace(/,/g, ''));
                             if (!isNaN(num) && num > 0) {
                                 candidateNums.push({ num, cIdx });
                             }
                         });
-                        // في الجداول العربية (RTL)، عمود المبلغ يقع عادة في أقصى اليسار (أكبر index) أو أول رقم مالي غير كود العملية
                         if (candidateNums.length > 0) {
-                            amount = candidateNums[candidateNums.length - 1].num;
+                            amount = candidateNums[0].num;
                         }
                     }
                     if (amount <= 0) return;
 
-                    const dateStr = extractDateFromRow(r);
+                    // 3. قراءة اسم العملية من عمود "مكان الانتقال" (أو المشروع في العهدة الأخرى)
                     let project = colMap.project !== -1 ? String(r[colMap.project] || '').trim() : '';
-                    let opCode = colMap.opCode !== -1 ? String(r[colMap.opCode] || '').trim() : '';
+                    if (isVehiclePlateText(project)) project = '';
+
+                    // 4. قراءة البند من عمود "الصنف" (أو نوع المصروف/البيان)
                     let rawCat = colMap.category !== -1 ? String(r[colMap.category] || '').trim() : '';
                     let rawDesc = colMap.desc !== -1 ? String(r[colMap.desc] || '').trim() : '';
                     const explicitQty = (colMap.qty !== -1 && r[colMap.qty] !== undefined) ? parseFloat(String(r[colMap.qty])) : NaN;
 
-                    // تصحيح ذكي إذا لم توجد رؤوس أعمدة أو إذا كان عمود المشروع وعمود البيان متجاورين
+                    // استخراج احتياطي للنصوص في حال عدم وجود ترويسة صريحة (مع تجاهل السيارة ومسؤول المهمة وقسم مقاولات)
                     const textCells = r
                         .map((c, cIdx) => ({ val: typeof c === 'string' ? c.trim() : '', idx: cIdx }))
                         .filter(x =>
-                            x.idx !== colMap.date &&
-                            x.idx !== colMap.opCode &&
-                            x.idx !== colMap.amount &&
+                            ![colMap.car, colMap.date, colMap.opCode, colMap.amount, colMap.person, colMap.dept].includes(x.idx) &&
                             x.val.length > 1 &&
+                            !isVehiclePlateText(x.val) &&
+                            normalizeArabicText(x.val) !== 'مقاولات' &&
                             !/^\d{1,2}[\/\-]\d{1,2}/.test(x.val) &&
                             !/^\d[\d,\.]*$/.test(x.val)
                         );
 
-                    if (!project || !rawDesc) {
+                    if (!project || (!rawCat && !rawDesc)) {
                         if (textCells.length === 1) {
                             if (isExpenseDescriptionText(textCells[0].val)) {
                                 rawDesc = rawDesc || textCells[0].val;
-                                project = project || 'مشروع عام';
                             } else {
                                 project = project || textCells[0].val;
                                 rawDesc = rawDesc || 'مصروفات متنوعة';
@@ -2626,30 +2789,56 @@
                         }
                     }
 
-                    // إذا انعكس المشروع والبيان بالخطأ (مثلاً البيان جاء في خانة المشروع والعكس)
-                    if (isExpenseDescriptionText(project) && !isExpenseDescriptionText(rawDesc) && rawDesc) {
+                    // إذا انعكس المشروع والصنف بالخطأ في شيت بدون ترويسة
+                    if (colMap.project === -1 && isExpenseDescriptionText(project) && !isExpenseDescriptionText(rawDesc) && rawDesc) {
                         const tmp = project;
                         project = rawDesc;
                         rawDesc = tmp;
                     }
 
+                    // استخراج رقم العملية إذا كان مدمجاً داخل اسم المشروع في شيتات العهدة الأخرى
                     if (!opCode) {
-                        const foundOp = r.find((c, cIdx) => {
-                            if (cIdx === colMap.amount || cIdx === colMap.qty || isExcelSerialDate(c, cIdx, colMap)) return false;
-                            const s = String(c ?? '').trim();
-                            return /^\d{2,5}$/.test(s) && parseFloat(s) !== amount;
-                        });
-                        opCode = foundOp ? String(foundOp).trim() : 'غير محدد';
+                        const embeddedOp = `${project} ${rawDesc}`.match(/\b(\d{3,4})\b/);
+                        if (embeddedOp && parseFloat(embeddedOp[1]) !== amount) {
+                            opCode = embeddedOp[1];
+                        }
                     }
 
-                    project = fixCustodySpelling(project) || 'مشروع عام';
+                    // توريث "مكان الانتقال" و"العملية" للصفوف الفرعية التابعة لنفس الرحلة (عندما تكون الخلايا مدمجة أو فارغة)
+                    if (project) {
+                        lastActiveProject = project;
+                    } else if (lastActiveProject) {
+                        project = lastActiveProject;
+                    } else {
+                        project = 'مشروع عام';
+                    }
+
+                    if (opCode) {
+                        lastActiveOpCode = opCode;
+                    } else if (lastActiveOpCode) {
+                        opCode = lastActiveOpCode;
+                    } else {
+                        opCode = 'غير محدد';
+                    }
+
+                    project = fixCustodySpelling(project).replace(new RegExp(`\\b${opCode}\\b`, 'g'), '').trim() || 'مشروع عام';
                     const category = normalizeCustodyCategory(rawCat || rawDesc);
                     let desc = fixCustodySpelling(rawDesc || rawCat || category);
                     if (!isNaN(explicitQty) && explicitQty > 1 && !desc.includes(String(explicitQty))) {
                         desc = `${desc} (العدد ${explicitQty})`;
                     }
 
-                    items.push({ project, opCode, category, desc, amount, dateStr });
+                    items.push({
+                        project,
+                        opCode,
+                        category,
+                        desc,
+                        amount,
+                        dateStr,
+                        dateObj: effectiveDateObj,
+                        car: lastActiveCar,
+                        sheetFilterRange
+                    });
                 });
 
                 renderCustodySummary(file.name.replace(/\.[^.]+$/, ''), items, sheet3Total);
@@ -2673,7 +2862,22 @@
         }
 
         function formatCategoryRichDetails(cat, info) {
-            // تجميع الأعداد حسب النوع الفرعي داخل نفس البند (مثل: 5 براد - 3 مساعد براد - 10 براد خارجي)
+            const normCat = normalizeArabicText(cat);
+
+            // صياغة "مدة X أيام" للوجبات متعددة الأيام (مثل: وجبة 2 يوم -> لمدة يومين، وجبات 3 أيام -> لمدة 3 أيام)
+            const multiDayMatch = cat.match(/(\d+)\s*(?:يوم|أيام|ايام)/);
+            if (multiDayMatch && info.entries.length === 1) {
+                const days = parseInt(multiDayMatch[1], 10);
+                if (days === 2) return 'لمدة يومين';
+                if (days > 2) return `لمدة ${days} أيام`;
+            }
+
+            // صياغة البنود المدمجة مثل: وجبه+سهر
+            if (normCat.includes('وجبه+سهر') || (normCat.includes('وجبه') && normCat.includes('سهر') && info.entries.length === 1)) {
+                return '1 وجبة + 1 سهر';
+            }
+
+            // تجميع الأعداد حسب النوع الفرعي لبنود العمالة والوجبات المدمجة (مثل: 5 براد - 3 مساعد براد)
             const aggregatedMap = new Map();
             let hasExplicitLabels = false;
 
@@ -2681,26 +2885,27 @@
                 if (Array.isArray(e.subItems) && e.subItems.length > 0) {
                     e.subItems.forEach(sub => {
                         const normLabel = normalizeArabicText(sub.label);
-                        if (normLabel && normLabel !== normalizeArabicText(cat)) {
+                        if (normLabel && normLabel !== normCat) {
                             hasExplicitLabels = true;
                         }
                         if (!aggregatedMap.has(normLabel)) {
-                            aggregatedMap.set(normLabel, { label: sub.label, count: 0 });
+                            aggregatedMap.set(normLabel, { label: sub.label, count: 0, isDuration: sub.isDuration });
                         }
                         aggregatedMap.get(normLabel).count += sub.count;
                     });
                 }
             });
 
-            if (aggregatedMap.size > 0 && (hasExplicitLabels || info.qty > info.entries.length || cat === 'براد')) {
+            if (aggregatedMap.size > 0 && (hasExplicitLabels || info.qty > info.entries.length || normCat === 'براد')) {
                 return Array.from(aggregatedMap.values())
-                    .map(item => `${item.count} ${item.label}`)
+                    .map(item => item.isDuration ? item.label : `${item.count} ${item.label}`)
                     .join(' - ');
             }
 
             if (info.entries.length === 1) {
                 const e = info.entries[0];
-                if (e.raw && normalizeArabicText(e.raw) !== normalizeArabicText(cat)) {
+                if (normCat === 'وجبه سهر') return 'وجبة سهر واحدة';
+                if (e.raw && normalizeArabicText(e.raw) !== normCat) {
                     return e.raw;
                 }
                 return 'مرة واحدة';
@@ -2708,8 +2913,16 @@
 
             const amountsBreakdown = info.entries.map(e => formatCompactMoney(e.amount)).join(' + ');
             const timesWord = info.entries.length === 2 ? 'مرتان' : `${info.entries.length} مرات`;
-            const suffix = (cat === 'بنزين' || cat === 'سولار') ? ' تموين' : '';
-            return `${timesWord}${suffix} (${amountsBreakdown})`;
+
+            if (normCat === 'بنزين' || normCat === 'سولار') {
+                return `${timesWord} تموين (${amountsBreakdown})`;
+            }
+            if (normCat === 'وجبه') {
+                return info.entries.length === 2
+                    ? `مرتان (${amountsBreakdown})`
+                    : `${info.entries.length} وجبات في أيام مختلفة (${amountsBreakdown})`;
+            }
+            return `${timesWord} (${amountsBreakdown})`;
         }
 
         function renderCustodySummary(title, items, sheet3Total) {
@@ -2719,15 +2932,35 @@
 
             items.forEach(item => {
                 grandTotal += item.amount;
-                const normProjKey = normalizeArabicText(item.project);
-                const key = `${normProjKey}__${item.opCode}`;
+                const cleanOp = String(item.opCode || '').trim();
+                const hasNumericOp = /^\d+$/.test(cleanOp);
+                const hasTextualOp = cleanOp && cleanOp !== 'غير محدد' && cleanOp !== '-' && !hasNumericOp;
+
+                // التجميع الأساسي برقم العملية الرقمي، أو باسم العملية/المكان إذا كان رقم العملية نصياً أو غير محدد
+                const key = hasNumericOp
+                    ? `OP__${cleanOp}`
+                    : `PROJ__${normalizeArabicText(item.project)}__${normalizeArabicText(cleanOp)}`;
+
                 if (!grouped[key]) {
-                    grouped[key] = { project: item.project, opCode: item.opCode, cats: {}, total: 0 };
+                    grouped[key] = {
+                        project: item.project,
+                        projectNames: new Set([item.project]),
+                        opCode: cleanOp || 'غير محدد',
+                        hasTextualOp,
+                        cats: {},
+                        total: 0
+                    };
+                } else {
+                    const existingNorms = Array.from(grouped[key].projectNames).map(p => normalizeArabicText(p));
+                    if (!existingNorms.includes(normalizeArabicText(item.project))) {
+                        grouped[key].projectNames.add(item.project);
+                        grouped[key].project = Array.from(grouped[key].projectNames).join(' + ');
+                    }
                 }
 
-                if (item.opCode && item.opCode !== 'غير محدد' && item.opCode !== '-') {
-                    if (!opProjects[item.opCode]) opProjects[item.opCode] = new Set();
-                    opProjects[item.opCode].add(item.project);
+                if (hasNumericOp) {
+                    if (!opProjects[cleanOp]) opProjects[cleanOp] = new Set();
+                    opProjects[cleanOp].add(item.project);
                 }
 
                 const cat = normalizeCustodyCategory(item.category || item.desc);
@@ -2757,21 +2990,59 @@
             }
             recalculateCustodyComparison();
 
+            // فحص التنبيهات الصارمة قبل الترحيل (Rule 6)
             const alerts = [];
+
+            // 1. أرقام عمليات مشتركة بين أكثر من مكان/مشروع
             Object.entries(opProjects).forEach(([op, projs]) => {
                 if (projs.size > 1) {
-                    alerts.push(`رقم العملية (${op}) مشترك بين أكثر من مشروع: ${Array.from(projs).join(' و ')}.`);
+                    alerts.push(`رقم العملية (${op}) مشترك بين أكثر من مشروع/مكان: ${Array.from(projs).join(' + ')}.`);
                 }
             });
-            const missingOp = Object.values(grouped).filter(g => g.opCode === 'غير محدد' || g.opCode === '-');
-            if (missingOp.length > 0) {
-                alerts.push(`يوجد ${missingOp.length} مشروع بدون رقم عملية محدد.`);
+
+            // 2. قيم نصية في خانة رقم العملية (مثل "شخصي" أو "إدارة التحصيل")
+            const textualOpGroups = Object.values(grouped).filter(g => g.hasTextualOp);
+            if (textualOpGroups.length > 0) {
+                const descList = textualOpGroups.map(g => `"${g.opCode}" (${g.project}: ${formatCompactMoney(g.total)})`).join('، ');
+                alerts.push(`توجد قيمة نصية في خانة رقم العملية: ${descList}.`);
             }
 
-            const alertsListEl = document.getElementById('custody-alerts-list');
-            alertsListEl.innerHTML = alerts.length > 0
-                ? alerts.map(a => `<li>• ${a}</li>`).join('')
-                : `<li>• المجاميع متسقة ولا توجد أرقام عمليات مشتركة أو ملاحظات معلقة.</li>`;
+            // 3. مشاريع بدون رقم عملية
+            const missingOp = Object.values(grouped).filter(g => g.opCode === 'غير محدد' || g.opCode === '-');
+            if (missingOp.length > 0) {
+                alerts.push(`يوجد ${missingOp.length} بند/مشروع بدون رقم عملية محدد.`);
+            }
+
+            // 4. تواريخ خارج فترة التصفية (اكتشاف الأشهر/السنوات الشاذة عن الأغلبية)
+            const monthCounts = {};
+            items.forEach(it => {
+                if (it.dateObj && it.dateObj.month) {
+                    const mKey = `${it.dateObj.month}/${it.dateObj.year || ''}`;
+                    monthCounts[mKey] = (monthCounts[mKey] || 0) + 1;
+                }
+            });
+            const sortedMonths = Object.entries(monthCounts).sort((a, b) => b[1] - a[1]);
+            if (sortedMonths.length > 1) {
+                const mainMonth = sortedMonths[0][0].split('/')[0];
+                const outlierDates = Array.from(new Set(
+                    items
+                        .filter(it => it.dateObj && String(it.dateObj.month) !== mainMonth)
+                        .map(it => it.dateStr)
+                ));
+                if (outlierDates.length > 0) {
+                    alerts.push(`توجد تواريخ خارج شهر التصفية السائد: (${outlierDates.join('، ')}).`);
+                }
+            }
+
+            // 5. بنود غير معتادة أو ملفتة (مثل ونش، مخالفات، إكراميات كبيرة)
+            const unusualItems = items.filter(it => {
+                const n = normalizeArabicText(`${it.category} ${it.desc}`);
+                return n.includes('ونش') || n.includes('مخالف') || n.includes('غرام');
+            });
+            if (unusualItems.length > 0) {
+                const uList = unusualItems.map(u => `${u.desc} (${formatCompactMoney(u.amount)} — ${u.project})`).join('، ');
+                alerts.push(`بنود ملفتة للمراجعة: ${uList}.`);
+            }
 
             const grid = document.getElementById('custody-projects-grid');
             const textLines = [];
@@ -2805,14 +3076,35 @@
                 </div>`;
             }).join('');
 
+            // التحقق الحسابي من تطابق مجموع العمليات مع الإجمالي العام ومع Sheet3 (Rule 5 & 6)
             const projectsSum = projectGroups.reduce((s, g) => s + g.total, 0);
             const s3Val = parseFloat(document.getElementById('manual-sheet3-input')?.value || '');
-            if (!isNaN(s3Val) && Math.abs(projectsSum - s3Val) >= 0.01) {
-                alerts.push(`فرق المطابقة مع Sheet3: إجمالي المشاريع ${formatCompactMoney(projectsSum)} مقابل Sheet3 ${formatCompactMoney(s3Val)}.`);
+            let matchSummaryLine = `مجموع كل العمليات (${formatCompactMoney(projectsSum)}) يساوي الإجمالي العام للشيت (${formatCompactMoney(grandTotal)})`;
+
+            if (!isNaN(s3Val)) {
+                const diff = projectsSum - s3Val;
+                if (Math.abs(diff) < 0.01) {
+                    matchSummaryLine += ` ومتطابق 100% مع Sheet3 (${formatCompactMoney(s3Val)}).`;
+                } else {
+                    matchSummaryLine += ` ويوجد فرق مع Sheet3 (${formatCompactMoney(s3Val)}) قدره (${formatCompactMoney(diff)}).`;
+                    alerts.unshift(`فرق مطابقة مع Sheet3: إجمالي العمليات ${formatCompactMoney(projectsSum)} مقابل Sheet3 ${formatCompactMoney(s3Val)}.`);
+                }
+            } else {
+                matchSummaryLine += '.';
             }
 
+            const alertsListEl = document.getElementById('custody-alerts-list');
             if (alerts.length > 0) {
-                textLines.push(`ملاحظة: ${alerts.join(' | ')}`);
+                alertsListEl.innerHTML = [
+                    ...alerts.map(a => `<li>• ${a}</li>`),
+                    `<li class="font-bold text-emerald-900 pt-1">✓ ${matchSummaryLine}</li>`
+                ].join('');
+
+                textLines.push('**تنبيهات قبل الترحيل:**');
+                alerts.forEach(a => textLines.push(`- ${a}`));
+                textLines.push(`- نتيجة المطابقة: ${matchSummaryLine}`);
+            } else {
+                alertsListEl.innerHTML = `<li class="font-bold text-emerald-900">✓ ${matchSummaryLine} ولا توجد تنبيهات معلقة.</li>`;
             }
 
             document.getElementById('custody-clean-text').value = textLines.join('\n').trim();
